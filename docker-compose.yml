@@ -1,0 +1,153 @@
+services:
+  # MongoDB for log storage
+  mongodb:
+    image: mongo:7.0
+    container_name: logging-mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - logging-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Central Log Server
+  log-server:
+    build:
+      context: ./log-server
+      dockerfile: Dockerfile
+    container_name: log-server
+    ports:
+      - "8080:8080"
+    environment:
+      - SERVER_PORT=8080
+      - MONGO_URI=mongodb://mongodb:27017
+      - MONGO_DATABASE=logging_system
+      - MONGO_COLLECTION=logs
+      - WORKER_POOL_SIZE=10
+      - QUEUE_SIZE=1000
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - logging-network
+    healthcheck:
+      test:  ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval:  10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Log Collector Service
+  log-collector:
+    build:
+      context: ./log-collector
+      dockerfile: Dockerfile
+    container_name: log-collector
+    ports:
+      - "5140:5140"
+      - "8081:8081"
+    environment:
+      - TCP_PORT=5140
+      - UDP_PORT=5141
+      - LOG_SERVER_URL=http://log-server:8080
+      - WORKER_POOL_SIZE=10
+      - QUEUE_SIZE=1000
+      - BLACKLIST_USERS=admin,suspicious_user,hacker
+      - BLACKLIST_IPS=192.168.1.100,10.0.0.50,172.16.0.99
+      - METRICS_PORT=8081
+    depends_on:
+      log-server:
+        condition: service_healthy
+    networks:
+      - logging-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Client Service 1 - Linux Login Logs
+  client-linux-1:
+    build:
+      context: ./client-service
+      dockerfile: Dockerfile
+    container_name: client-linux-1
+    ports:
+      - "8082:8082"
+    environment:
+      - COLLECTOR_HOST=log-collector
+      - COLLECTOR_PORT=5140
+      - LOG_INTERVAL=2s
+      - CLIENT_ID=linux-server-001
+      - ENABLE_LOGIN_LOGS=true
+      - ENABLE_SYSLOG_LOGS=true
+      - METRICS_PORT=8082
+      - RECONNECT_DELAY=5s
+      - MAX_RETRIES=10
+    depends_on:
+      log-collector:
+        condition:  service_healthy
+    networks:
+      - logging-network
+
+  # Client Service 2 - Another Linux Server
+  client-linux-2:
+    build:
+      context:  ./client-service
+      dockerfile: Dockerfile
+    container_name:  client-linux-2
+    ports:
+      - "8083:8082"
+    environment:
+      - COLLECTOR_HOST=log-collector
+      - COLLECTOR_PORT=5140
+      - LOG_INTERVAL=1500ms
+      - CLIENT_ID=linux-server-002
+      - ENABLE_LOGIN_LOGS=true
+      - ENABLE_SYSLOG_LOGS=true
+      - METRICS_PORT=8082
+      - RECONNECT_DELAY=5s
+      - MAX_RETRIES=10
+    depends_on:
+      log-collector:
+        condition:  service_healthy
+    networks:
+      - logging-network
+
+  # Client Service 3 - Focused on Login Audit
+  client-linux-3:
+    build:
+      context: ./client-service
+      dockerfile: Dockerfile
+    container_name: client-linux-3
+    ports:
+      - "8084:8082"
+    environment:
+      - COLLECTOR_HOST=log-collector
+      - COLLECTOR_PORT=5140
+      - LOG_INTERVAL=1s
+      - CLIENT_ID=linux-server-003
+      - ENABLE_LOGIN_LOGS=true
+      - ENABLE_SYSLOG_LOGS=false
+      - METRICS_PORT=8082
+      - RECONNECT_DELAY=5s
+      - MAX_RETRIES=10
+    depends_on:
+      log-collector:
+        condition:  service_healthy
+    networks:
+      - logging-network
+
+networks:
+  logging-network:
+    driver: bridge
+
+volumes:
+  mongodb_data:
